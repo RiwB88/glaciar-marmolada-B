@@ -140,8 +140,8 @@ function compositeVerano(anio) {
 }
 
 // ====== 1. NDSI Y MÁSCARA DE HIELO ==========================================
-var UMBRAL_NDSI = 0.40;   // bibliografía (Dozier, 1989)
-var UMBRAL_NIR  = 0.11;   // separa nieve/hielo (NIR alto) de agua/sombras
+var UMBRAL_NDSI = 0.40;   
+var UMBRAL_NIR  = 0.11;   // separa nieve/hielo de agua/sombras
 
 // 1 = hielo/nieve, 0 = otra cosa
 function hielo(img) {
@@ -223,9 +223,9 @@ print(ui.Chart.feature.byFeature({features: tablaFranjas, xProperty: 'franja', y
   }));
 
 // ====== 3. VALIDACIÓN CON PUNTOS FOTOINTERPRETADOS ============================
-// Crea dos FeatureCollections en el panel de geometrías:
-// - puntosHielo   (30-50 puntos con hielo/nieve -> clase 1)
-// - puntosNoHielo (30-50 puntos sin hielo/nieve -> clase 0)
+// Clases determinadas por FeatureCollections en el panel de geometrías:
+// - puntosHielo   (50 puntos con hielo/nieve -> clase 1)
+// - puntosNoHielo (50 puntos sin hielo/nieve -> clase 0)
 var pred = hielo(compositeVerano(2022)).rename('pred');
 
 var candidatos = pred.stratifiedSample({
