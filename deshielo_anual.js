@@ -140,31 +140,87 @@ function compositeVerano(anio) {
 }
 
 // ====== 1. NDSI Y MÁSCARA DE HIELO ==========================================
-var UMBRAL_NDSI = 0.40;   
+var UMBRAL_NDSI = 0.40;   // bibliografía (Hall et al., 1995): solo para comparar   
 var UMBRAL_NIR  = 0.11;   // separa nieve/hielo de agua/sombras
 
 // 1 = hielo/nieve, 0 = otra cosa
-function hielo(img) {
-  return img.normalizedDifference(['B3', 'B11']).gt(UMBRAL_NDSI)
+// Sin umbral -> UMBRAL (el de Otsu, calculado en el bloque 1b y usado en TODOS los años)
+function hielo(img, umbral) {
+  umbral = umbral || UMBRAL;
+  return img.normalizedDifference(['B3', 'B11']).gt(umbral)
     .and(img.select('B8').gt(UMBRAL_NIR))
     .rename('hielo');
 }
 
 var cIni = compositeVerano(ANIOS[0]);
 var cFin = compositeVerano(ANIOS[ANIOS.length - 1]);
-print('Escenas en el composite ' + ANIOS[0] + ':', cIni.get('n_escenas'));
-print('Escenas en el composite ' + ANIOS[ANIOS.length - 1] + ':', cFin.get('n_escenas'));
 
+
+
+var HA = ee.Image.pixelArea().divide(1e4);
+
+// ====== 1b. UMBRAL: BIBLIOGRAFÍA (0.40) FRENTE A OTSU (año 2022) ===============
+// Función de Otsu de sesion_2c.js: el valor que mejor separa las dos clases
+// del histograma (roca / hielo).
+function otsu(histograma) {
+  histograma = ee.Dictionary(histograma);
+  var cuentas = ee.Array(histograma.get('histogram'));
+  var medias  = ee.Array(histograma.get('bucketMeans'));
+  var n       = medias.length().get([0]);
+  var total   = cuentas.reduce(ee.Reducer.sum(), [0]).get([0]);
+  var suma    = medias.multiply(cuentas).reduce(ee.Reducer.sum(), [0]).get([0]);
+  var media   = suma.divide(total);
+  var varEntre = ee.List.sequence(1, n.subtract(1)).map(function (i) {
+    var cA = cuentas.slice(0, 0, i);
+    var nA = cA.reduce(ee.Reducer.sum(), [0]).get([0]);
+    var mA = medias.slice(0, 0, i).multiply(cA)
+      .reduce(ee.Reducer.sum(), [0]).get([0]).divide(nA);
+    var nB = total.subtract(nA);
+    var mB = suma.subtract(nA.multiply(mA)).divide(nB);
+    return nA.multiply(mA.subtract(media).pow(2))
+      .add(nB.multiply(mB.subtract(media).pow(2)));
+  });
+  return medias.slice(0, 0, n.subtract(1)).sort(varEntre).get([-1]);
+}
+
+function hectareas(mascara) {
+  return ee.Number(mascara.selfMask().multiply(HA).rename('ha').reduceRegion({
+    reducer: ee.Reducer.sum(), geometry: aoi, scale: ESCALA, maxPixels: 1e10, tileScale: 4
+  }).get('ha'));
+}
+
+var ndsi2022 = cFin.normalizedDifference(['B3', 'B11']).rename('NDSI');
+print(ui.Chart.image.histogram({
+  image: ndsi2022, region: aoi, scale: ESCALA, maxBuckets: 150, maxPixels: 1e9
+}).setOptions({
+  title: 'Histograma de NDSI · Sentinel-2 L1C, composite 15 ago – 30 sep 2022',
+  hAxis: {title: 'NDSI'}, vAxis: {title: 'nº de píxeles'}, legend: {position: 'none'}
+}));
+var umbralOtsu = ee.Number(otsu(ndsi2022.reduceRegion({
+  reducer: ee.Reducer.histogram(255, 0.01),
+  geometry: aoi, scale: ESCALA, maxPixels: 1e10, bestEffort: true
+}).get('NDSI')));
+print('1b. Umbral NDSI bibliografía:', UMBRAL_NDSI);
+print('1b. Umbral NDSI Otsu (2022):', umbralOtsu);
+print('1b. Hielo 2022 con 0.40 (ha):', hectareas(hielo(cFin, UMBRAL_NDSI)));
+print('1b. Hielo 2022 con Otsu (ha):', hectareas(hielo(cFin, umbralOtsu)));
+Map.addLayer(hielo(cFin, UMBRAL_NDSI).add(hielo(cFin, umbralOtsu).multiply(2)).selfMask(),
+  {min: 1, max: 3, palette: ['ffd700', '00bfff', '1e3a8a']},
+  '1b. 0.40 frente a Otsu 2022 (amarillo: solo 0.40 · azul claro: solo Otsu · azul: ambos)', false);
+
+// Umbral usado en TODO el análisis (serie, pérdida, franjas, validación):
+// el de Otsu de 2022, el mismo para todos los años para que sean comparables.
+var UMBRAL = umbralOtsu;
+
+// Capas de cada año
 ANIOS.forEach(function (a) {
   var c = compositeVerano(a);
   print('Escenas en el composite ' + a + ':', c.get('n_escenas'));
   Map.addLayer(c, visRGB, 'Color verdadero ' + a, false);
   Map.addLayer(c, visNieve, 'Falso color SWIR ' + a, false);
   Map.addLayer(hielo(c).selfMask(), {palette: ['0000ff']},
-    'Máscara de hielo ' + a + ' (NDSI > 0.4 y B8 > 0.11)', a === 2022);
+    'Máscara de hielo ' + a + ' (NDSI > Otsu y B8 > 0.11)', a === 2022);
 });
-
-var HA = ee.Image.pixelArea().divide(1e4);
 
 // Serie anual de superficie de hielo/nieve (ha)
 var serieHielo = ee.FeatureCollection(ee.List(ANIOS).map(function (a) {
@@ -179,10 +235,11 @@ print('Serie anual (ha):', serieHielo);
 print(ui.Chart.feature.byFeature({features: serieHielo, xProperty: 'anio', yProperties: ['ha_hielo']})
   .setChartType('ColumnChart')
   .setOptions({
-    title: 'Superficie de hielo y nieve a finales de verano (ha)',
+    title: 'Superficie de hielo y nieve (ha) · Sentinel-2 L1C, 15 ago – 30 sep de cada año',
     legend: {position: 'none'},
     colors: ['4169e1'],
-    vAxis: {title: 'ha'}
+    vAxis: {title: 'ha', viewWindow: {min: 0}},
+    hAxis: {title: 'año', format: '0'}
   }));
 
 // Pérdida entre primer y último año (2016 - 2022)
@@ -191,6 +248,16 @@ var hFin = hielo(cFin);
 var perdido = hIni.and(hFin.not()).selfMask().rename('ha');
 Map.addLayer(perdido, {palette: ['ff0000']},
   'Hielo perdido ' + ANIOS[0] + '-' + ANIOS[ANIOS.length - 1]);
+var ganado = hFin.and(hIni.not()).selfMask().rename('ha');
+Map.addLayer(ganado, {palette: ['00ff00']}, 'Hielo "ganado" (nieve residual o error)', false);
+
+var haIni = hectareas(hIni), haFin = hectareas(hFin);
+print('Hielo y nieve ' + ANIOS[0] + ' (ha):', haIni);
+print('Hielo y nieve ' + ANIOS[ANIOS.length - 1] + ' (ha):', haFin);
+print('Pérdida neta (ha):', haIni.subtract(haFin));
+print('Pérdida neta (%):', haIni.subtract(haFin).divide(haIni).multiply(100));
+print('Hielo perdido píxel a píxel (ha):', hectareas(perdido));
+print('Hielo "ganado" píxel a píxel (ha):', hectareas(ganado));
 
 // ====== 2. DESGLOSE POR FRANJAS DE ALTITUD (MDE SRTM) ========================
 var mde = ee.Image('USGS/SRTMGL1_003').clip(aoi);
@@ -216,7 +283,7 @@ var tablaFranjas = ee.FeatureCollection(porFranja.map(function (g) {
 print(ui.Chart.feature.byFeature({features: tablaFranjas, xProperty: 'franja', yProperties: ['ha']})
   .setChartType('ColumnChart')
   .setOptions({
-    title: 'Hielo perdido por franja de altitud (ha)',
+    title: 'Hielo perdido 2016–2022 por franja de altitud (ha) · Sentinel-2 L1C y SRTM',
     legend: {position: 'none'},
     colors: ['ff0000'],
     hAxis: {title: 'Altitud (inicio de la franja)'}
@@ -253,12 +320,22 @@ if (typeof puntosHielo !== 'undefined' && typeof puntosNoHielo !== 'undefined') 
   Map.addLayer(muestras.filter(iguales),       {color: 'ffffff'}, 'Aciertos (blanco)');
   Map.addLayer(muestras.filter(iguales.not()), {color: '000000'}, 'Errores (negro)');
 
-  var matriz = muestras.errorMatrix('clase', 'pred');
-  print('Matriz de confusión (filas = referencia, columnas = mapa; 0 = no hielo, 1 = hielo):', matriz);
+  var matriz = muestras.errorMatrix('clase', 'pred', [0, 1]);
+  print('Matriz de confusión con Otsu (filas = referencia, columnas = mapa; 0 = no hielo, 1 = hielo):', matriz);
   print('Exactitud global:', matriz.accuracy());
   print('Kappa:', matriz.kappa());
   print('Exactitud del productor (1 - omisión):', matriz.producersAccuracy());
   print('Exactitud del usuario (1 - comisión):', matriz.consumersAccuracy());
+
+  // Comparación: la misma validación con el umbral de la bibliografía (0.40)
+  var matriz040 = hielo(compositeVerano(2022), UMBRAL_NDSI).rename('pred').sampleRegions({
+    collection: validacion, properties: ['clase'], scale: ESCALA, tileScale: 4
+  }).errorMatrix('clase', 'pred', [0, 1]);
+  print('Matriz con 0.40 (comparación):', matriz040);
+  print('Exactitud global con 0.40:', matriz040.accuracy());
+  print('Kappa con 0.40:', matriz040.kappa());
+  print('Productor con 0.40:', matriz040.producersAccuracy());
+  print('Usuario con 0.40:', matriz040.consumersAccuracy());
 } else {
   print('AVISO: dibuja y nombra "puntosHielo" y "puntosNoHielo" (30-50 por clase) para calcular la matriz de confusión.');
 }
