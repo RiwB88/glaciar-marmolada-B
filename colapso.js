@@ -51,7 +51,7 @@ Map.addLayer(imgPost, visRGB2, 'Color verdadero POST', false);
 
 // ====== 3. COLAPSO DEL 3 DE JULIO DE 2022: COMPARACIÓN PRE / POST ==========
 var ESCALA_COLAPSO = 20;
-var UMBRAL_CAMBIO_BRILLO  = 0.08;   // orientativo: revisar con el Inspector sobre el mapa
+var UMBRAL_CAMBIO_BRILLO  = 0.08;
 var UMBRAL_CAMBIO_NDSI  = 0.20; 
 // Pasamos PRE (2022-06-17) y POST (2022-07-12) a reflectancia (0-1)
 var preCol  = imgPre.select(BANDAS).divide(10000);
